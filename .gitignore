@@ -1,0 +1,9 @@
+
+/source_code/checkpoints/
+/source_code/summaries/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.DS_Store
+.venv/
+venv/
