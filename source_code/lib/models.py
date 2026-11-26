@@ -954,6 +954,38 @@ class cgcnn(base_model):
         x = tf.matmul(x, W)  # N*M x Fout
         return tf.reshape(x, [N, M, Fout])  # N x M x Fout
 
+    # Ajouté pour tester une autre façon de concaténer les puissances de L
+    def chebychev5_stack(self, x, L, Fout, K):
+        N, M, Fin = x.get_shape()
+        N, M, Fin = int(N), int(M), int(Fin)
+        # Rescale Laplacian and store as a TF sparse tensor. Copy to not modify the shared L.
+        L = scipy.sparse.csr_matrix(L)
+        L = graph.rescale_L(L, lmax=2)
+        L = L.tocoo()
+        indices = np.column_stack((L.row, L.col))
+        L = tf.SparseTensor(indices, L.data, L.shape)
+        L = tf.sparse_reorder(L)
+        # Transform to Chebyshev basis
+        x0 = tf.transpose(x, perm=[1, 2, 0])  # M x Fin x N
+        x0 = tf.reshape(x0, [M, Fin*N])  # M x Fin*N
+        x = tf.expand_dims(x0, 0)  # 1 x M x Fin*N
+        terms = [x0]
+        if K > 1:
+            x1 = tf.sparse_tensor_dense_matmul(L, x0)
+            terms.append(x1)
+        if K in range(2, K):
+            x2 = 2 * tf.sparse_tensore_dense_matmul(L, x1) - x0
+            terms.append(x2)
+            x0, x1 = x1, x2
+        x=tf.stack(terms, axis=0)
+        x = tf.reshape(x, [K, M, Fin, N])  # K x M x Fin x N
+        x = tf.transpose(x, perm=[3,1,2,0])  # N x M x Fin x K
+        x = tf.reshape(x, [N*M, Fin*K])  # N*M x Fin*K
+        # Filter: Fin*Fout filters of order K, i.e. one filterbank per feature pair.
+        W = self._weight_variable([Fin*K, Fout], regularization=False)
+        x = tf.matmul(x, W)  # N*M x Fout
+        return tf.reshape(x, [N, M, Fout])  # N x M x Fout
+
     def b1relu(self, x):
         """Bias and ReLU. One bias per filter."""
         N, M, F = x.get_shape()

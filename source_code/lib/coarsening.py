@@ -53,7 +53,7 @@ def metis(W, levels, rid=None):
 
     N, N = W.shape
     if rid is None:
-        rid = np.random.permutation(range(N))
+        rid = np.random.permutation(range(N)) # This is where the randomness is
     parents = []
     degree = W.sum(axis=0) - W.diagonal()
     graphs = []
