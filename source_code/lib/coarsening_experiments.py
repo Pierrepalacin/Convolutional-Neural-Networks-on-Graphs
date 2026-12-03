@@ -68,14 +68,13 @@ def load_raw_mnist(path):
 
 
 def run_seed_experiments(manifest_path, mnist_path, *, configurations=CONFIGURATIONS,
-                         run_tag='seed_sweep_v1', num_epochs=20):
+                         run_tag='seed_sweep_v1', num_epochs=20, chebyshev_k=None):
     """Explicit long-running entry point. Never overwrite unfinished or incompatible runs.
 
     Reuses completed matching runs. Interrupted runs need a new run_tag; this does
     not resume optimizers from a checkpoint. Evaluates the final checkpoint,
     matching the authors' original protocol rather than selecting the best one.
     """
-    from . import models
     if not run_tag or Path(run_tag).name != run_tag:
         raise ValueError('run_tag must be a single nonempty directory name.')
     configurations = tuple(configurations)
@@ -83,6 +82,13 @@ def run_seed_experiments(manifest_path, mnist_path, *, configurations=CONFIGURAT
         raise ValueError('Choose distinct configuration names.')
     if any(name not in CONFIGURATIONS for name in configurations):
         raise ValueError('Unknown configuration.')
+    if chebyshev_k is not None:
+        if isinstance(chebyshev_k, bool) or not isinstance(chebyshev_k, (int, np.integer)) or chebyshev_k < 1:
+            raise ValueError('chebyshev_k must be a positive integer.')
+        chebyshev_k = int(chebyshev_k)
+        if any(not name.startswith('cgconv') for name in configurations):
+            raise ValueError('chebyshev_k only applies to Chebyshev configurations.')
+    from . import models
     manifest_path = Path(manifest_path).resolve()
     manifest = json.loads(manifest_path.read_text())
     root = manifest_path.parents[2]
@@ -93,7 +99,10 @@ def run_seed_experiments(manifest_path, mnist_path, *, configurations=CONFIGURAT
     model_hash = hashlib.sha256(Path(models.__file__).read_bytes()).hexdigest()
     results, by_level = [], []
     summary_dir = manifest_path.parent / run_tag
+    if chebyshev_k is not None:
+        summary_dir = root / 'k_var' / f'K_{chebyshev_k}' / run_tag
     summary_dir.mkdir(parents=True, exist_ok=True)
+    histories = []
 
     for entry in manifest['hierarchies']:
         seed = entry['coarsening_seed']
@@ -112,6 +121,12 @@ def run_seed_experiments(manifest_path, mnist_path, *, configurations=CONFIGURAT
             params = experiment_params(name, laplacians, training_seed,
                                        len(train), num_epochs=num_epochs)
             params['dir_name'] = f'mnist/training_{training_seed}/coarsening_{seed}/{run_tag}/{name}'
+            if chebyshev_k is not None:
+                params['K'] = [chebyshev_k] * len(params['F'])
+                params['dir_name'] = (
+                    f'mnist/k_var/K_{chebyshev_k}/{run_tag}/'
+                    f'training_{training_seed}/coarsening_{seed}/{name}'
+                )
             run_dir = root.parent / params['dir_name']
             result_file = run_dir / 'result.json'
             identity = dict(params=params, hierarchy_sha256=digest,
@@ -149,12 +164,47 @@ def run_seed_experiments(manifest_path, mnist_path, *, configurations=CONFIGURAT
                            views_dir=entry['views_dir'])
                 row = _save_result(result_file, identity, row)
                 del model
+            if chebyshev_k is not None:
+                row = {**row, 'K': chebyshev_k}
+                with (run_dir / 'history.csv').open(newline='') as history_file:
+                    histories.extend(dict(record, K=chebyshev_k, coarsening_seed=seed,
+                                          training_seed=training_seed, configuration=name)
+                                     for record in csv.DictReader(history_file))
             results.append(row)
             for graph_row in graph_rows:
                 by_level.append({**row, **{k: v for k, v in graph_row.items()
                                           if k not in ('coarsening_seed', 'training_seed')}})
             # Persist after each configuration, so a later interruption loses no completed result.
             tag = manifest_path.stem.removeprefix('manifest_')
+            if chebyshev_k is not None:
+                tag = f'K_{chebyshev_k}_{tag}'
+                analysis.write_csv(summary_dir / f'history_{tag}.csv', histories)
             analysis.write_csv(summary_dir / f'results_{tag}.csv', results)
             analysis.write_csv(summary_dir / f'results_by_level_{tag}.csv', by_level)
+    return results
+
+
+def run_k_experiments(manifest_path, mnist_path, *,
+                      k_values=(1, 2, 3, 5, 10, 15, 20, 25),
+                      run_tag='k_sweep_v1', num_epochs=20):
+    """Sweep equal K in both Chebyshev layers, reusing the seed-sweep runner.
+
+    Checkpoints and per-seed histories live under mnist/k_var/K_<K>/<run_tag>.
+    Each K also gets a combined history CSV (all original columns plus identifiers)
+    and final-result CSVs, updated after each completed seed. Existing incomplete
+    runs are preserved, as in run_seed_experiments.
+    """
+    k_values = tuple(k_values)
+    if not k_values or any(isinstance(k, bool) or not isinstance(k, (int, np.integer))
+                           or k < 1 for k in k_values):
+        raise ValueError('Provide positive integer K values.')
+    if len(set(k_values)) != len(k_values):
+        raise ValueError('Provide distinct K values.')
+    results = []
+    for k in k_values:
+        print(f'Chebyshev sweep: K = {k} in both layers')
+        results.extend(run_seed_experiments(
+            manifest_path, mnist_path, configurations=('cgconv_cgconv_fc_softmax',),
+            run_tag=run_tag, num_epochs=num_epochs, chebyshev_k=k,
+        ))
     return results
